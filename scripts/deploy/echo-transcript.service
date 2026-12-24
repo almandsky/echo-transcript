@@ -1,0 +1,26 @@
+[Unit]
+Description=Echo Scribe web app (echo-transcript)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=almandsky
+# `current` is a link to the release that deploy-echo-transcript started last. The app reads .env from there.
+WorkingDirectory=/home/almandsky/echo-transcript/releases/current
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=PATH=/home/almandsky/.nvm/versions/node/v22.23.4/bin:/usr/bin:/bin
+ExecStart=/home/almandsky/.nvm/versions/node/v22.23.4/bin/node server.js
+# A start counts only once the app answers, so `systemctl restart` returns when the site is up.
+ExecStartPost=/usr/bin/curl -sSf -m 10 --retry 15 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:3000/healthz
+Restart=always
+RestartSec=5
+
+# The app only reads files. If somebody breaks in, they can't change files or get more rights through it.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

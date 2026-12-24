@@ -84,7 +84,7 @@ app.post("/completions", checkJwt, checkScope(["read:completions"], { customScop
     }
 });
 
-app.post("/query", async (req, res) => {
+app.post("/query", checkJwt, checkScope(["read:workgpt"], { customScopeKey: 'permissions', customUserKey: 'auth' }), async (req, res) => {
     console.log(`getting query ${req.body}`);
     if (!req.body.query) {
         console.error(`Empty Query!`);

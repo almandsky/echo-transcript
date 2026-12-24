@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# The only thing the Echo Scribe deploy key may run on the VPS (~almandsky/.ssh/authorized_keys):
+#
+#   status             the service, its health, and how the last deploy ended
+#   prepare <commit>   build a commit and try it on a spare port. The live site isn't touched
+#   deploy <commit>    the same, then make it the live version
+#
+# <commit> is a full commit hash that is on origin/main.
+# Installed as /usr/local/bin/deploy-echo-transcript, owned by root. A deploy doesn't update it.
+#
+# Each version is built in its own folder in releases, and `current` is a link to the live one. So a failed
+# build changes nothing, and going back is moving the link back.
+# A deploy runs on its own, so a lost connection doesn't stop it halfway. `status` shows how it ended.
+set -euo pipefail
+umask 022
+
+export base=/home/almandsky/echo-transcript
+export checkout=$base/checkout
+export releases=$base/releases
+export logs=/home/almandsky/deploy-logs/echo-transcript
+export url=http://127.0.0.1:3000
+export spare_port=3900
+export PATH=/home/almandsky/.nvm/versions/node/v22.23.4/bin:/usr/bin:/bin
+
+# Runs the right commit, and serves the page.
+healthy() {
+  [[ "$(curl -sf -m 10 "$1/healthz")" == *"\"revision\":\"$2\""* ]] &&
+    [[ "$(curl -sf -m 10 "$1/")" == *'id="app"'* ]]
+}
+
+# A finished build of this commit, unless .env changed after it: the build puts the login settings into the page.
+find_built() {
+  local dir
+  for dir in $(ls -1dr "$releases"/2*/ 2>/dev/null); do
+    if [[ "$(cat "$dir/REVISION" 2>/dev/null)" == "$1" && "$dir/REVISION" -nt "$base/.env" ]]; then
+      basename "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# `set -e` doesn't work in the functions below, because their callers test the result. So the steps are joined with &&.
+build() {
+  local commit="$1" dir="$releases/$2"
+  echo "==> building $commit in $dir"
+  mkdir "$dir" &&
+    git -C "$checkout" archive "$commit" | tar -x -C "$dir" &&
+    ln -s "$base/.env" "$dir/.env" &&
+    cd "$dir" &&
+    npm ci --no-audit --no-fund &&
+    npm run build && # runs the tests first
+    npm prune --omit=dev --no-audit --no-fund &&
+    [[ -f build/index.html ]] &&
+    echo "$commit" >REVISION
+}
+
+try_out() {
+  local commit="$1" dir="$releases/$2" pid ok=1
+  echo "==> trying it on port $spare_port"
+  if curl -s -m 5 -o /dev/null "http://127.0.0.1:$spare_port/"; then
+    echo "Port $spare_port is in use."
+    return 1
+  fi
+  (cd "$dir" && NODE_ENV=production PORT="$spare_port" exec node server.js) 9>&- &
+  pid=$!
+  for _ in {1..30}; do
+    if healthy "http://127.0.0.1:$spare_port" "$commit"; then ok=0; break; fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  return "$ok"
+}
+
+start_release() {
+  ln -sfn "$1" "$releases/current.new" && mv -T "$releases/current.new" "$releases/current" || return 1
+  sudo -n /bin/systemctl restart echo-transcript && healthy "$url" "$2"
+}
+
+release() {
+  local action="$1" commit="$2" previous previous_commit name dir
+  previous="$(readlink "$releases/current" || true)"
+  previous_commit="$(cat "$releases/$previous/REVISION" 2>/dev/null || true)"
+  echo "==> live now: ${previous_commit:-nothing}"
+
+  # A build that was interrupted has no REVISION.
+  for dir in "$releases"/2*/; do
+    if [[ -d "$dir" && ! -f "$dir/REVISION" ]]; then rm -rf "$dir"; fi
+  done
+
+  if name="$(find_built "$commit")"; then
+    echo "==> using the finished build $name"
+  else
+    name="$(date -u +%Y%m%dT%H%M%SZ)-${commit:0:7}"
+    if ! build "$commit" "$name"; then
+      rm -rf "${releases:?}/$name"
+      echo "NOT DEPLOYED: installing, testing or building $commit failed. The running site was not touched."
+      return 1
+    fi
+  fi
+  if ! try_out "$commit" "$name"; then
+    [[ "$name" == "$previous" ]] || rm -rf "${releases:?}/$name"
+    echo "NOT DEPLOYED: $commit was built but doesn't run. The running site was not touched."
+    return 1
+  fi
+  if [[ "$action" == prepare ]]; then
+    echo "PREPARED: $commit is built and works. The running site was not touched."
+    return 0
+  fi
+
+  # A copy that was started by hand keeps the port, so the service could not start.
+  if ! systemctl is-active --quiet echo-transcript && curl -s -m 5 -o /dev/null "$url/"; then
+    echo "NOT DEPLOYED: something that isn't the service answers on $url. Stop it first. The running site was not touched."
+    return 1
+  fi
+
+  echo "==> starting $name"
+  if start_release "$name" "$commit"; then
+    # Keep the live version, the one before it, and the newest three. The names start with the time, so they sort by age.
+    ls -1d "$releases"/2*/ | sort | head -n -3 | grep -vF -e "/$name/" -e "/${previous:-$name}/" | xargs -r rm -rf
+    echo "DEPLOYED: $commit is live and healthy."
+    return 0
+  fi
+  echo "$name did not come up."
+  if [[ -n "$previous_commit" ]] && start_release "$previous" "$previous_commit"; then
+    echo "ROLLED BACK: $previous_commit is live again."
+  else
+    echo "BROKEN: no version is running. See: journalctl -u echo-transcript"
+  fi
+  return 1
+}
+export -f healthy find_built build try_out start_release release
+
+read -r action commit extra <<<"${SSH_ORIGINAL_COMMAND:-$*}" || true
+mkdir -p "$logs" "$releases"
+cd "$checkout"
+exec 9>>"$logs/lock"
+
+case "$action" in
+  status)
+    systemctl show echo-transcript -p ActiveState -p NRestarts -p ActiveEnterTimestamp || true
+    curl -sS -m 10 "$url/healthz" || true
+    echo
+    echo "installed: $(cat "$releases/current/REVISION" 2>/dev/null || echo none)"
+    running=""
+    flock -n 9 || running=yes
+    if [[ -n "$running" ]]; then echo "deploy: RUNNING"; else echo "deploy: none running"; fi
+    last="$(ls -t "$logs"/*.log 2>/dev/null | head -1 || true)"
+    if [[ -n "$last" ]]; then
+      echo "last deploy log: $last"
+      tail -n 15 "$last"
+      if [[ -z "$running" ]] && ! grep -q '^deploy ended' "$last"; then echo "INTERRUPTED: the last deploy stopped before it finished."; fi
+    fi
+    ;;
+  prepare | deploy)
+    [[ "$commit" =~ ^[0-9a-f]{40}$ && -z "$extra" ]] || { echo "Usage: $action <full commit hash>" >&2; exit 2; }
+    flock -n 9 || { echo "A deploy is already running." >&2; exit 1; }
+    [[ -r "$base/.env" ]] || { echo "$base/.env is missing. Nothing was changed." >&2; exit 1; }
+    git fetch --quiet origin main
+    git merge-base --is-ancestor "$commit" origin/main 2>/dev/null || { echo "$commit is not on origin/main. Nothing was changed." >&2; exit 1; }
+    if [[ "$action" == deploy ]]; then
+      sudo -n -l 2>/dev/null | grep -F 'NOPASSWD: /bin/systemctl restart echo-transcript' >/dev/null || { echo "This user may not restart the service. Nothing was changed." >&2; exit 1; }
+    fi
+    log="$logs/$(date -u +%Y%m%dT%H%M%SZ)-${commit:0:7}.log"
+    : >"$log" # so `tail` finds it
+    # The child keeps the lock (fd 9) until it ends, also when this connection is gone.
+    # shellcheck disable=SC2016
+    setsid bash -c 'release "$1" "$2" && code=0 || code=$?; echo "deploy ended with exit code $code"; exit "$code"' _ "$action" "$commit" >"$log" 2>&1 </dev/null &
+    pid=$!
+    tail -n +1 -f --pid="$pid" "$log" 9>&- &
+    wait "$pid" && code=0 || code=$?
+    wait || true
+    echo "log: $log"
+    exit "$code"
+    ;;
+  *)
+    echo "This key can only run: status, prepare <full commit hash>, deploy <full commit hash>" >&2
+    exit 2
+    ;;
+esac
