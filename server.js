@@ -10,7 +10,8 @@ const checkScope = require("express-jwt-authz"); // Validate JWT scopes
 const TurndownService = require('turndown');
 const pdf2md = require('@opendocsg/pdf2md');
 const multer = require('multer');
-const upload = multer();
+// Uploads are kept in memory, so they need a limit.
+const upload = multer({ limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
 
 const { getSalesforceAuthToken, queryData } = require('./src/server/utils/SalesforceClient');
 
@@ -133,7 +134,7 @@ app.post("/query", checkJwt, checkScope(["read:workgpt"], { customScopeKey: 'per
   }
 });
 
-app.post("/turndown", async (req, res) => {
+app.post("/turndown", checkJwt, checkScope(["read:completions"], { customScopeKey: 'permissions', customUserKey: 'auth' }), async (req, res) => {
   if (!req.body.text) {
       console.error(`Empty Text!`);
       res.status(500).send('Empty Text!');
@@ -157,7 +158,14 @@ app.post("/turndown", async (req, res) => {
   }
 });
 
-app.post('/upload-pdf', upload.single('pdfFile'), async (req, res) => {
+const receivePdf = (req, res, next) => upload.single('pdfFile')(req, res, (err) => {
+  if (err && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).send('The file is larger than 10 MB.');
+  }
+  return next(err);
+});
+
+app.post('/upload-pdf', checkJwt, checkScope(["read:completions"], { customScopeKey: 'permissions', customUserKey: 'auth' }), receivePdf, async (req, res) => {
   try {
       // Check if data has been uploaded
       // Check if a file has been uploaded

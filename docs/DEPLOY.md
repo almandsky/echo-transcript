@@ -54,7 +54,7 @@ A deploy:
 If step 2 or 3 fails, the running site isn't touched. If the connection drops, the deploy carries on: `status` shows how it ended.
 
 - **To build without going live:** `echo-deploy prepare <commit>`. A later `deploy` of the same commit uses that build.
-- **To go back:** deploy the earlier commit. This is quick if its folder still exists. A deploy keeps the live version, the one before it and the newest three.
+- **To go back:** deploy the earlier commit. This is quick if its folder still exists. A deploy keeps the live version, the one before it and the newest three. Commits from before the deploy script was added are refused, because their build also starts the server.
 - **After a change to `.env`:** restart the service. The `AUTH0_*` settings and `ECHO_TRANSCRIPT_HOST` are also built into the page, so after changing those, deploy the current commit again. It notices the change and builds anew.
 
 ## What the end of a deploy means
@@ -82,9 +82,15 @@ It needs Node 22 at the path in both files, git, curl and nginx. The commands ru
    ```bash
    runuser -u almandsky -- install -m 600 <old folder>/.env /home/almandsky/echo-transcript/.env
    ```
-2. **Deploy script and service file,** owned by root. Repeat this after a change to one of them; a deploy doesn't update them:
+2. **Deploy script and service file,** owned by root. Repeat this step after a change to one of them; a deploy doesn't update them.
+
+   First send both from `main` on the development machine to a folder that only root can change. Don't take them from the checkout on the VPS: a deploy doesn't update its files, and `almandsky` can change them.
    ```bash
-   cd /home/almandsky/echo-transcript/checkout/scripts/deploy
+   git fetch origin && git archive origin/main scripts/deploy | ssh root@<vps> 'mkdir -p /root/echo-transcript && tar -x -C /root/echo-transcript'
+   ```
+   Then on the VPS:
+   ```bash
+   cd /root/echo-transcript/scripts/deploy
    ```
    ```bash
    install -o root -g root -m 755 deploy-echo-transcript /usr/local/bin/
@@ -110,5 +116,10 @@ It needs Node 22 at the path in both files, git, curl and nginx. The commands ru
    To take the access away, delete that line.
 5. **Build the first version** without touching the site: `echo-deploy prepare <commit>`.
 6. **Go live.** Stop the copy that was started by hand, if there is one, then run `echo-deploy deploy <commit>`. While another copy uses port 3000, the script refuses.
+7. **Close the old settings file.** It still holds the same keys. `-h` keeps root from following a link that somebody put there:
+   ```bash
+   chown -h almandsky: <old folder>/.env && runuser -u almandsky -- chmod 600 <old folder>/.env
+   ```
+   Delete the old folder once you no longer need it.
 
-After a Node upgrade, change the version in both files and repeat step 2, then restart the service.
+After a Node upgrade, change the version in both files in the repository, merge that, repeat step 2 and restart the service.

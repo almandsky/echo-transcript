@@ -15,6 +15,7 @@ jest.mock('axios', () => ({ post: jest.fn() }));
 jest.mock('jwks-rsa', () => ({
   expressJwtSecret: () => async () => mockKeys.publicKey.export({ type: 'spki', format: 'pem' })
 }));
+jest.mock('@opendocsg/pdf2md', () => jest.fn(async () => '# Title'));
 jest.mock('./src/server/utils/SalesforceClient', () => ({
   getSalesforceAuthToken: jest.fn(async () => 'salesforce-token'),
   queryData: jest.fn(async () => ({ records: [{ total: 1 }] }))
@@ -35,13 +36,13 @@ const tokenWith = (permissions) => {
 
 let server;
 
-const request = (method, path, { token, body } = {}) => new Promise((resolve, reject) => {
+const request = (method, path, { token, body, raw, type = 'application/json' } = {}) => new Promise((resolve, reject) => {
   const req = http.request({
     port: server.address().port,
     method,
     path,
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': type,
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     }
   }, (res) => {
@@ -50,7 +51,7 @@ const request = (method, path, { token, body } = {}) => new Promise((resolve, re
     res.on('end', () => resolve({ status: res.statusCode, text }));
   });
   req.on('error', reject);
-  req.end(body ? JSON.stringify(body) : undefined);
+  req.end(raw || (body ? JSON.stringify(body) : undefined));
 });
 
 beforeAll((done) => {
@@ -81,6 +82,47 @@ describe('/query', () => {
     expect(status).toBe(200);
     expect(JSON.parse(text)).toEqual({ records: [{ total: 1 }] });
     expect(queryData).toHaveBeenCalledWith({ query: body.query, accessToken: 'salesforce-token' });
+  });
+});
+
+describe('/upload-pdf', () => {
+  const pdf = (bytes) => ({
+    type: 'multipart/form-data; boundary=edge',
+    raw: Buffer.concat([
+      Buffer.from('--edge\r\nContent-Disposition: form-data; name="pdfFile"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n'),
+      Buffer.alloc(bytes, 'x'),
+      Buffer.from('\r\n--edge--\r\n')
+    ])
+  });
+
+  it('refuses a file without a login', async () => {
+    const { status } = await request('POST', '/upload-pdf', pdf(10));
+    expect(status).toBe(401);
+  });
+
+  it('converts a file with a login', async () => {
+    const { status, text } = await request('POST', '/upload-pdf', { ...pdf(10), token: tokenWith(['read:completions']) });
+    expect(status).toBe(200);
+    expect(text).toBe('# Title');
+  });
+
+  it('refuses a file over 10 MB', async () => {
+    const { status } = await request('POST', '/upload-pdf', { ...pdf(10 * 1024 * 1024 + 1), token: tokenWith(['read:completions']) });
+    expect(status).toBe(413);
+  });
+});
+
+describe('/turndown', () => {
+  const body = { text: '<h1>Title</h1>' };
+
+  it('refuses a request without a login', async () => {
+    const { status } = await request('POST', '/turndown', { body });
+    expect(status).toBe(401);
+  });
+
+  it('converts text with a login', async () => {
+    const { status } = await request('POST', '/turndown', { body, token: tokenWith(['read:completions']) });
+    expect(status).toBe(200);
   });
 });
 

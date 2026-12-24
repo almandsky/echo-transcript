@@ -16,11 +16,14 @@ ExecStartPost=/usr/bin/curl -sSf -m 10 --retry 15 --retry-delay 1 --retry-connre
 Restart=always
 RestartSec=5
 
-# The app only reads files. If somebody breaks in, they can't change files or get more rights through it.
+# If somebody breaks in, they can't change files, get more rights, or see the other apps in the home folder.
+# The app sees only its own folder and Node there, and can't write to them.
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ProtectHome=read-only
+TemporaryFileSystem=/home:ro
+BindReadOnlyPaths=/home/almandsky/echo-transcript /home/almandsky/.nvm/versions/node/v22.23.4
+InaccessiblePaths=-/root -/run/user
 
 [Install]
 WantedBy=multi-user.target
