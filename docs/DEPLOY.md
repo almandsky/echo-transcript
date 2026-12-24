@@ -49,12 +49,12 @@ A deploy:
 2. Installs, tests and builds it in a new folder.
 3. Tries it on port 3900.
 4. Moves the `current` link to it and restarts the service. The site is away for a moment.
-5. Checks that the site answers with the new commit. If not, it goes back to the version before.
+5. Checks that the site answers with the new commit. If not, it goes back to the last version that worked.
 
 If step 2 or 3 fails, the running site isn't touched. If the connection drops, the deploy carries on: `status` shows how it ended.
 
 - **To build without going live:** `echo-deploy prepare <commit>`. A later `deploy` of the same commit uses that build.
-- **To go back:** deploy the earlier commit. This is quick if its folder still exists. A deploy keeps the live version, the one before it and the newest three. Commits from before the deploy script was added are refused, because their build also starts the server.
+- **To go back:** deploy the earlier commit. This is quick if its folder still exists. `prepare` and `deploy` keep the live version, the last one that worked before it and the newest three. Commits from before the deploy script was added are refused, because their build also starts the server.
 - **After a change to `.env`:** restart the service. The `AUTH0_*` settings and `ECHO_TRANSCRIPT_HOST` are also built into the page, so after changing those, deploy the current commit again. It notices the change and builds anew.
 
 ## What the end of a deploy means
@@ -64,7 +64,7 @@ If step 2 or 3 fails, the running site isn't touched. If the connection drops, t
 | `DEPLOYED` | The commit is live |
 | `PREPARED` | It is built and works. The site was not touched |
 | `NOT DEPLOYED` | It failed before the switch. The site was not touched |
-| `ROLLED BACK` | The new version didn't come up, and the one before it is live again |
+| `ROLLED BACK` | The new version didn't come up, and the last one that worked is live again |
 | `BROKEN` | No version is running. Read `sudo journalctl -u echo-transcript -n 100` |
 | `INTERRUPTED` (in `status`) | The deploy stopped halfway, for example because the server restarted. Deploy again |
 
@@ -114,8 +114,14 @@ It needs Node 22 at the path in both files, git, curl and nginx. The commands ru
    restrict,command="/usr/local/bin/deploy-echo-transcript" ssh-ed25519 AAAA... echo-transcript-deploy
    ```
    To take the access away, delete that line.
-5. **Build the first version** without touching the site: `echo-deploy prepare <commit>`.
+5. **Build the first version** without touching the site. A build needs about 1 GB of memory for a minute, so first check `available` in `free -m`: without enough, Linux may stop another app. Then run `echo-deploy prepare <commit>`.
 6. **Go live.** Stop the copy that was started by hand, if there is one, then run `echo-deploy deploy <commit>`. While another copy uses port 3000, the script refuses.
+
+   There is no version to go back to yet. So if this ends with `BROKEN`, turn the service off before you start the old copy again. Otherwise it keeps trying to start and can take port 3000:
+   ```bash
+   systemctl disable --now echo-transcript
+   ```
+   Before the next try, stop the old copy and run `systemctl enable echo-transcript`.
 7. **Close the old settings file.** It still holds the same keys. `-h` keeps root from following a link that somebody put there:
    ```bash
    chown -h almandsky: <old folder>/.env && runuser -u almandsky -- chmod 600 <old folder>/.env

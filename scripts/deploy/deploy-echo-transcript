@@ -66,7 +66,7 @@ spare_port_free() {
 try_out() {
   local commit="$1" dir="$releases/$2" pid ok=1
   echo "==> trying it on port $spare_port"
-  (cd "$dir" && NODE_ENV=production PORT="$spare_port" exec timeout 60 node server.js) 9>&- &
+  (cd "$dir" && NODE_ENV=production HOST=127.0.0.1 PORT="$spare_port" exec timeout 60 node server.js) 9>&- &
   pid=$!
   for _ in {1..30}; do
     if healthy "http://127.0.0.1:$spare_port" "$commit"; then ok=0; break; fi
@@ -80,14 +80,22 @@ try_out() {
 
 start_release() {
   ln -sfn "$1" "$releases/current.new" && mv -T "$releases/current.new" "$releases/current" || return 1
-  sudo -n /bin/systemctl restart echo-transcript && healthy "$url" "$2"
+  sudo -n /bin/systemctl restart echo-transcript && healthy "$url" "$2" && echo "$1" >"$releases/last-good"
+}
+
+# Keeps the given versions and the newest three. The names start with the time, so they sort by age.
+clean_up() {
+  ls -1d "$releases"/2*/ | sort | head -n -3 | grep -vF "$(printf '/%s/\n' "$@")" | xargs -r rm -rf
 }
 
 release() {
-  local action="$1" commit="$2" previous previous_commit name dir
-  previous="$(readlink "$releases/current" || true)"
+  local action="$1" commit="$2" live previous previous_commit name dir
+  live="$(readlink "$releases/current" || true)"
+  echo "==> live now: $(cat "$releases/$live/REVISION" 2>/dev/null || echo nothing)"
+  # The version to go back to. After an interrupted deploy, `current` can point to one that never worked.
+  previous="$(cat "$releases/last-good" 2>/dev/null || true)"
+  [[ -n "$previous" && -f "$releases/$previous/REVISION" ]] || previous="$live"
   previous_commit="$(cat "$releases/$previous/REVISION" 2>/dev/null || true)"
-  echo "==> live now: ${previous_commit:-nothing}"
   spare_port_free || return 1
 
   # A build that was interrupted has no REVISION.
@@ -108,11 +116,12 @@ release() {
   # Again, because a build takes a minute. The build is kept.
   spare_port_free || return 1
   if ! try_out "$commit" "$name"; then
-    [[ "$name" == "$previous" ]] || rm -rf "${releases:?}/$name"
+    [[ "$name" == "$previous" || "$name" == "$live" ]] || rm -rf "${releases:?}/$name"
     echo "NOT DEPLOYED: $commit was built but doesn't run. The running site was not touched."
     return 1
   fi
   if [[ "$action" == prepare ]]; then
+    clean_up "$name" "$previous" "$live"
     echo "PREPARED: $commit is built and works. The running site was not touched."
     return 0
   fi
@@ -125,8 +134,7 @@ release() {
 
   echo "==> starting $name"
   if start_release "$name" "$commit"; then
-    # Keep the live version, the one before it, and the newest three. The names start with the time, so they sort by age.
-    ls -1d "$releases"/2*/ | sort | head -n -3 | grep -vF -e "/$name/" -e "/${previous:-$name}/" | xargs -r rm -rf
+    clean_up "$name" "$previous"
     echo "DEPLOYED: $commit is live and healthy."
     return 0
   fi
@@ -138,7 +146,7 @@ release() {
   fi
   return 1
 }
-export -f healthy find_built build spare_port_free try_out start_release release
+export -f healthy find_built build spare_port_free try_out start_release clean_up release
 
 read -r action commit extra <<<"${SSH_ORIGINAL_COMMAND:-$*}" || true
 mkdir -p "$logs" "$releases"

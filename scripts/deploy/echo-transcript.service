@@ -9,12 +9,16 @@ User=almandsky
 WorkingDirectory=/home/almandsky/echo-transcript/releases/current
 Environment=NODE_ENV=production
 Environment=PORT=3000
+# Only nginx on this machine needs to reach the app.
+Environment=HOST=127.0.0.1
 Environment=PATH=/home/almandsky/.nvm/versions/node/v22.23.4/bin:/usr/bin:/bin
 ExecStart=/home/almandsky/.nvm/versions/node/v22.23.4/bin/node server.js
 # A start counts only once the app answers, so `systemctl restart` returns when the site is up.
 ExecStartPost=/usr/bin/curl -sSf -m 10 --retry 15 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:3000/healthz
 Restart=always
 RestartSec=5
+# The app needs about 100 MB. Without a limit, a problem here could take the memory of the other sites.
+MemoryMax=1G
 
 # If somebody breaks in, they can't change files, get more rights, or see the other apps in the home folder.
 # The app sees only its own folder and Node there, and can't write to them.
@@ -24,6 +28,8 @@ ProtectSystem=strict
 TemporaryFileSystem=/home:ro
 BindReadOnlyPaths=/home/almandsky/echo-transcript /home/almandsky/.nvm/versions/node/v22.23.4
 InaccessiblePaths=-/root -/run/user
+# Without this, the app could get around the limits above through other processes of the same user.
+PrivateUsers=yes
 
 [Install]
 WantedBy=multi-user.target

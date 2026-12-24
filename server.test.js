@@ -106,6 +106,19 @@ describe('/upload-pdf', () => {
     expect(text).toBe('# Title');
   });
 
+  it('refuses an incomplete upload', async () => {
+    const { raw, type } = pdf(10);
+    const { status } = await request('POST', '/upload-pdf', { raw: raw.slice(0, -20), type, token: tokenWith(['read:completions']) });
+    expect(status).toBe(400);
+    expect((await request('GET', '/healthz')).text).toContain('"revision"');
+  });
+
+  it('refuses text fields', async () => {
+    const raw = Buffer.from('--edge\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--edge--\r\n');
+    const { status } = await request('POST', '/upload-pdf', { ...pdf(10), raw, token: tokenWith(['read:completions']) });
+    expect(status).toBe(400);
+  });
+
   it('refuses a file over 10 MB', async () => {
     const { status } = await request('POST', '/upload-pdf', { ...pdf(10 * 1024 * 1024 + 1), token: tokenWith(['read:completions']) });
     expect(status).toBe(413);
