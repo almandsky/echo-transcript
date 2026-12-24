@@ -31,7 +31,7 @@ export const formatRecord = (record) => {
     })
 };
 
-export const makeQuery = async (query) => {
+export const makeQuery = async (query, auth) => {
     if (!query) {
         console.error('Empty query!');
         return;
@@ -39,15 +39,19 @@ export const makeQuery = async (query) => {
 
     const response = await axios.post('/query', {
         query
+    }, {
+        headers: {
+            'Authorization': `Bearer ${auth.getAccessToken()}`
+        }
     });
 
     return response?.data;
 };
 
-export const genChartData = async (soqlQuery, metric) => {
+export const genChartData = async (soqlQuery, metric, auth) => {
     let finalOutput = null;
 
-    const sourceData = await makeQuery(soqlQuery);
+    const sourceData = await makeQuery(soqlQuery, auth);
 
     if (sourceData && sourceData.records && sourceData.records.length) {
         let data = null;

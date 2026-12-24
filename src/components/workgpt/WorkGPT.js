@@ -607,7 +607,7 @@ function WorkGPT(props) {
     const genChart = async (soqlQuery, metric) => {
         setChartData(null);
 
-        const data = await genChartData(soqlQuery, metric);
+        const data = await genChartData(soqlQuery, metric, props.auth);
 
         if (data) {
             setChartData(data);

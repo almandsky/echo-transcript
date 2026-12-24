@@ -1,5 +1,6 @@
 const express = require('express');
 const compression = require('compression');
+const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 
@@ -9,7 +10,8 @@ const checkScope = require("express-jwt-authz"); // Validate JWT scopes
 const TurndownService = require('turndown');
 const pdf2md = require('@opendocsg/pdf2md');
 const multer = require('multer');
-const upload = multer();
+// Uploads are kept in memory, so they need limits: one file, and no text fields next to it.
+const upload = multer({ limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0 } });
 
 const { getSalesforceAuthToken, queryData } = require('./src/server/utils/SalesforceClient');
 
@@ -41,7 +43,25 @@ const {
   GROQ_API_KEY
 } = process.env;
 
+// The commit that is running. The deploy script writes this file; a local build has none.
+const readRevision = () => {
+  try {
+    return fs.readFileSync(path.join(__dirname, 'REVISION'), 'utf8').trim();
+  } catch (err) {
+    return null;
+  }
+};
+const REVISION = readRevision();
+
 const app = express();
+
+// The service and the deploy script ask this. It comes before the request log, to keep the log readable.
+app.get('/healthz', (req, res) => {
+  const ready = fs.existsSync(path.join(__dirname, 'build', 'index.html'));
+  res.set('Cache-Control', 'no-store')
+    .status(ready ? 200 : 503)
+    .json({ status: ready ? 'ok' : 'no build', revision: REVISION });
+});
 
 app.use(compression());
 app.use(express.json())
@@ -88,7 +108,8 @@ app.post("/completions", checkJwt, checkScope(["read:completions"], { customScop
   }
 });
 
-app.post("/query", async (req, res) => {
+// Only the AI Assistant page (/workgpt) uses this, so it asks for the same permission as that page.
+app.post("/query", checkJwt, checkScope(["read:workgpt"], { customScopeKey: 'permissions', customUserKey: 'auth' }), async (req, res) => {
   console.log(`getting query ${req.body}`);
   if (!req.body.query) {
       console.error(`Empty Query!`);
@@ -113,7 +134,7 @@ app.post("/query", async (req, res) => {
   }
 });
 
-app.post("/turndown", async (req, res) => {
+app.post("/turndown", checkJwt, checkScope(["read:completions"], { customScopeKey: 'permissions', customUserKey: 'auth' }), async (req, res) => {
   if (!req.body.text) {
       console.error(`Empty Text!`);
       res.status(500).send('Empty Text!');
@@ -137,7 +158,18 @@ app.post("/turndown", async (req, res) => {
   }
 });
 
-app.post('/upload-pdf', upload.single('pdfFile'), async (req, res) => {
+const receivePdf = (req, res, next) => upload.single('pdfFile')(req, res, (err) => {
+  if (!err) {
+    return next();
+  }
+  console.error(err.message);
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).send('The file is larger than 10 MB.');
+  }
+  return res.status(400).send('The upload could not be read. Send one file, named pdfFile.');
+});
+
+app.post('/upload-pdf', checkJwt, checkScope(["read:completions"], { customScopeKey: 'permissions', customUserKey: 'auth' }), receivePdf, async (req, res) => {
   try {
       // Check if data has been uploaded
       // Check if a file has been uploaded
@@ -170,7 +202,13 @@ app.get('/*', (req, res) => {
   res.sendFile(path.join(__dirname, 'build', 'index.html'));
 });
 
-// Start the server
-app.listen(3000, () => {
-  console.log('Server started on port 3000');
-});
+// Start the server, but not when a test loads this file
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  // Without HOST it listens on every address of the machine.
+  app.listen(port, process.env.HOST, () => {
+    console.log(`Server started on port ${port}`);
+  });
+}
+
+module.exports = app;
